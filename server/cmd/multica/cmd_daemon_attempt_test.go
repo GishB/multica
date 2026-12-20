@@ -62,6 +62,38 @@ func TestRunDaemonAttemptUsesOneShotEntryPoint(t *testing.T) {
 	}
 }
 
+func TestRunDaemonAttemptReportsSessionLockedTermination(t *testing.T) {
+	originalRun := runDaemonAttemptFn
+	originalWrite := writeDaemonAttemptTerminationMessage
+	t.Cleanup(func() {
+		runDaemonAttemptFn = originalRun
+		writeDaemonAttemptTerminationMessage = originalWrite
+	})
+	t.Setenv("MULTICA_WORKSPACES_ROOT", t.TempDir())
+	cmd := &cobra.Command{Use: "attempt"}
+	cmd.SetContext(context.Background())
+	cmd.Flags().String("claim-file", "", "")
+	cmd.Flags().String("profile", "", "")
+	cmd.Flags().String("server-url", "", "")
+	_ = cmd.Flags().Set("claim-file", "/run/attempt/claim.json")
+	_ = cmd.Flags().Set("server-url", "https://multica.test")
+	want := errors.New("session locked")
+	runDaemonAttemptFn = func(context.Context, string, daemon.Overrides, *slog.Logger) (daemon.AttemptResult, error) {
+		return daemon.AttemptResult{Outcome: daemon.AttemptOutcomeSessionLocked}, want
+	}
+	var message string
+	writeDaemonAttemptTerminationMessage = func(value string) error {
+		message = value
+		return nil
+	}
+	if err := runDaemonAttempt(cmd, nil); !errors.Is(err, want) {
+		t.Fatalf("error = %v, want %v", err, want)
+	}
+	if message != string(daemon.AttemptOutcomeSessionLocked) {
+		t.Fatalf("termination message = %q", message)
+	}
+}
+
 func TestRunDaemonAttemptPropagatesFailure(t *testing.T) {
 	original := runDaemonAttemptFn
 	t.Cleanup(func() { runDaemonAttemptFn = original })

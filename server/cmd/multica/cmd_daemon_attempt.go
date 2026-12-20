@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/spf13/cobra"
 
 	"github.com/multica-ai/multica/server/internal/daemon"
@@ -16,6 +18,10 @@ var daemonAttemptCmd = &cobra.Command{
 }
 
 var runDaemonAttemptFn = daemon.RunAttempt
+
+var writeDaemonAttemptTerminationMessage = func(message string) error {
+	return os.WriteFile("/dev/termination-log", []byte(message+"\n"), 0o600)
+}
 
 func init() {
 	daemonAttemptCmd.Flags().String("claim-file", "", "Path to the claimed-task attempt envelope")
@@ -42,6 +48,11 @@ func runDaemonAttempt(cmd *cobra.Command, _ []string) error {
 		Profile:        profile,
 	}, logger)
 	if err != nil {
+		if result.Outcome == daemon.AttemptOutcomeSessionLocked {
+			if writeErr := writeDaemonAttemptTerminationMessage(string(daemon.AttemptOutcomeSessionLocked)); writeErr != nil {
+				logger.Error("write attempt termination message failed", "error", writeErr)
+			}
+		}
 		return err
 	}
 	logger.Info("attempt finished",

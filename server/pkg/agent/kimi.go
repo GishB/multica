@@ -689,6 +689,26 @@ func scanKimiSessionUsage(scan kimiUsageScan) map[string]TokenUsage {
 	return usage
 }
 
+// KimiSessionExists reports whether the configured home still holds a wire log
+// for sessionID.
+func KimiSessionExists(kimiHome, sessionID string) bool {
+	root := ""
+	if strings.TrimSpace(kimiHome) != "" {
+		root = filepath.Join(kimiHome, "sessions")
+	} else {
+		root = kimiSessionRoot("")
+	}
+	if root == "" {
+		return false
+	}
+	for _, path := range kimiSessionWireLogs(root, sessionID) {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
 // kimiSessionWireLogs returns the wire logs belonging to sessionID.
 //
 // kimi names the session directory with the ACP session id verbatim

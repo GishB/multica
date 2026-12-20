@@ -25,14 +25,20 @@ const (
 	TaskExecutorLocal      = "local"
 	TaskExecutorKubernetes = "kubernetes"
 
-	kubernetesAttemptPartOfLabel = "app.kubernetes.io/part-of"
-	kubernetesAttemptIDLabel     = "multica.ai/attempt-id"
-	kubernetesTaskIDLabel        = "multica.ai/task-id"
-	kubernetesRuntimeIDLabel     = "multica.ai/runtime-id"
-	kubernetesSessionHashLabel   = "multica.ai/session-key-hash"
-	kubernetesControllerIDLabel  = "multica.ai/controller-id"
-	kubernetesAttemptPartOf      = "multica-sandbox"
-	kubernetesClaimFileName      = "claim.json"
+	kubernetesAttemptPartOfLabel        = "app.kubernetes.io/part-of"
+	kubernetesAttemptIDLabel            = "multica.ai/attempt-id"
+	kubernetesTaskIDLabel               = "multica.ai/task-id"
+	kubernetesRuntimeIDLabel            = "multica.ai/runtime-id"
+	kubernetesSessionHashLabel          = "multica.ai/session-key-hash"
+	kubernetesControllerIDLabel         = "multica.ai/controller-id"
+	kubernetesAttemptPartOf             = "multica-sandbox"
+	kubernetesClaimFileName             = "claim.json"
+	kubernetesSessionKeyAnnotation      = "multica.ai/session-key"
+	kubernetesSessionVolumeName         = "session"
+	kubernetesSessionRoot               = "/work"
+	kubernetesWorkspacesRoot            = "/work/workspaces"
+	kubernetesKimiHome                  = "/work/kimi"
+	kubernetesSessionTerminationMessage = "session_locked"
 )
 
 type KubernetesExecutorConfig struct {
@@ -49,19 +55,23 @@ type KubernetesExecutorConfig struct {
 	CPULimit            string
 	MemoryRequest       string
 	MemoryLimit         string
+	StorageClassName    string
+	SessionStorageSize  string
 }
 
 func defaultKubernetesExecutorConfig() KubernetesExecutorConfig {
 	return KubernetesExecutorConfig{
-		Namespace:        "multica-sandbox",
-		ActiveDeadline:   2 * time.Hour,
-		TTLAfterFinished: time.Hour,
-		PollInterval:     2 * time.Second,
-		DeletionTimeout:  2 * time.Minute,
-		CPURequest:       "500m",
-		CPULimit:         "1",
-		MemoryRequest:    "1Gi",
-		MemoryLimit:      "2Gi",
+		Namespace:          "multica-sandbox",
+		ActiveDeadline:     2 * time.Hour,
+		TTLAfterFinished:   time.Hour,
+		PollInterval:       2 * time.Second,
+		DeletionTimeout:    2 * time.Minute,
+		CPURequest:         "500m",
+		CPULimit:           "1",
+		MemoryRequest:      "1Gi",
+		MemoryLimit:        "2Gi",
+		StorageClassName:   "nvme-network-retain",
+		SessionStorageSize: "10Gi",
 	}
 }
 
@@ -76,6 +86,8 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	cfg.CPULimit = envOrDefault("MULTICA_DAEMON_KUBERNETES_CPU_LIMIT", cfg.CPULimit)
 	cfg.MemoryRequest = envOrDefault("MULTICA_DAEMON_KUBERNETES_MEMORY_REQUEST", cfg.MemoryRequest)
 	cfg.MemoryLimit = envOrDefault("MULTICA_DAEMON_KUBERNETES_MEMORY_LIMIT", cfg.MemoryLimit)
+	cfg.StorageClassName = envOrDefault("MULTICA_DAEMON_KUBERNETES_STORAGE_CLASS", cfg.StorageClassName)
+	cfg.SessionStorageSize = envOrDefault("MULTICA_DAEMON_KUBERNETES_SESSION_STORAGE_SIZE", cfg.SessionStorageSize)
 	var err error
 	if cfg.ActiveDeadline, err = durationFromEnv("MULTICA_DAEMON_KUBERNETES_ACTIVE_DEADLINE", cfg.ActiveDeadline); err != nil {
 		return KubernetesExecutorConfig{}, err
@@ -95,10 +107,18 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	for name, value := range map[string]string{
 		"CPU request": cfg.CPURequest, "CPU limit": cfg.CPULimit,
 		"memory request": cfg.MemoryRequest, "memory limit": cfg.MemoryLimit,
+		"session storage size": cfg.SessionStorageSize,
 	} {
-		if _, err := resource.ParseQuantity(value); err != nil {
+		quantity, err := resource.ParseQuantity(value)
+		if err != nil {
 			return KubernetesExecutorConfig{}, fmt.Errorf("Kubernetes executor %s: %w", name, err)
 		}
+		if name == "session storage size" && quantity.Sign() <= 0 {
+			return KubernetesExecutorConfig{}, errors.New("Kubernetes executor session storage size must be positive")
+		}
+	}
+	if cfg.StorageClassName == "" {
+		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor storage class is required")
 	}
 	return cfg, nil
 }
@@ -112,6 +132,8 @@ type KubernetesExecutor struct {
 	status func(context.Context, string) (string, error)
 	fail   func(context.Context, string, string, string) error
 	ack    func(context.Context, string) error
+
+	sessions kubernetesSessionLocks
 }
 
 func newKubernetesExecutor(d *Daemon, client kubernetes.Interface, cfg KubernetesExecutorConfig) *KubernetesExecutor {
@@ -164,6 +186,18 @@ func (e *KubernetesExecutor) Execute(ctx context.Context, task Task, _ int) (Att
 	if err != nil {
 		return e.failInfrastructure(ctx, result, "invalid_claim", "invalid Kimi attempt identity", taskfailure.ReasonInvalidTaskIdentity.String())
 	}
+	releaseSession, err := e.sessions.acquire(ctx, sessionKey)
+	if err != nil {
+		return result, err
+	}
+	defer releaseSession()
+	if err := e.waitForSessionJobs(ctx, sessionKey); err != nil {
+		return e.failInfrastructure(ctx, result, "session_job_check_failed", sanitizedKubernetesError("check active session Jobs", err), taskfailure.ReasonRuntimeOffline.String())
+	}
+	restore, err := kubernetesAttemptRestore(task)
+	if err != nil {
+		return e.failInfrastructure(ctx, result, "invalid_claim", err.Error(), taskfailure.ReasonInvalidTaskIdentity.String())
+	}
 	envelope := AttemptEnvelope{
 		Version:    AttemptEnvelopeVersion,
 		AttemptID:  e.newID(),
@@ -171,11 +205,15 @@ func (e *KubernetesExecutor) Execute(ctx context.Context, task Task, _ int) (Att
 		Provider:   "kimi",
 		RuntimeID:  task.RuntimeID,
 		SessionKey: sessionKey,
+		Restore:    restore,
 	}
 	result.AttemptID = envelope.AttemptID
 	body, err := MarshalAttemptEnvelope(envelope)
 	if err != nil {
 		return e.failInfrastructure(ctx, result, "invalid_claim", "claim validation failed", taskfailure.ReasonInvalidTaskIdentity.String())
+	}
+	if err := e.ensureSessionPVC(ctx, sessionKey); err != nil {
+		return e.failInfrastructure(ctx, result, "pvc_create_failed", sanitizedKubernetesError("ensure session PVC", err), taskfailure.ReasonRuntimeOffline.String())
 	}
 	secret, job, err := e.buildAttempt(envelope, body)
 	if err != nil {
@@ -225,17 +263,19 @@ func (e *KubernetesExecutor) buildAttempt(envelope AttemptEnvelope, body []byte)
 		Data:       map[string][]byte{kubernetesClaimFileName: body},
 	}
 	container := corev1.Container{
-		Name:            "attempt",
-		Image:           e.cfg.Image,
-		ImagePullPolicy: corev1.PullIfNotPresent,
-		Command:         []string{"/usr/local/bin/multica", "daemon", "attempt", "--claim-file", "/run/attempt/" + kubernetesClaimFileName},
+		Name:                     "attempt",
+		Image:                    e.cfg.Image,
+		ImagePullPolicy:          corev1.PullIfNotPresent,
+		Command:                  []string{"/usr/local/bin/multica", "daemon", "attempt", "--claim-file", "/run/attempt/" + kubernetesClaimFileName},
+		TerminationMessagePath:   "/dev/termination-log",
+		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
 		Env: []corev1.EnvVar{
 			{Name: "MULTICA_SERVER_URL", Value: e.daemon.cfg.ServerBaseURL},
-			{Name: "MULTICA_WORKSPACES_ROOT", Value: "/workspaces"},
+			{Name: "MULTICA_WORKSPACES_ROOT", Value: kubernetesWorkspacesRoot},
 			{Name: "MULTICA_DAEMON_AUTO_UPDATE", Value: "false"},
 			{Name: "MULTICA_DAEMON_AUTO_RELOAD", Value: "false"},
 			{Name: "HOME", Value: "/work/home"},
-			{Name: "KIMI_CODE_HOME", Value: "/work/kimi"},
+			{Name: "KIMI_CODE_HOME", Value: kubernetesKimiHome},
 			{Name: "GOMAXPROCS", Value: "1"},
 		},
 		SecurityContext: &corev1.SecurityContext{
@@ -255,8 +295,7 @@ func (e *KubernetesExecutor) buildAttempt(envelope AttemptEnvelope, body []byte)
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "claim", MountPath: "/run/attempt", ReadOnly: true},
-			{Name: "work", MountPath: "/work"},
-			{Name: "workspaces", MountPath: "/workspaces"},
+			{Name: kubernetesSessionVolumeName, MountPath: kubernetesSessionRoot},
 			{Name: "tmp", MountPath: "/tmp"},
 		},
 	}
@@ -277,8 +316,7 @@ func (e *KubernetesExecutor) buildAttempt(envelope AttemptEnvelope, body []byte)
 		Containers: []corev1.Container{container},
 		Volumes: []corev1.Volume{
 			{Name: "claim", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name, DefaultMode: &secretMode, Items: []corev1.KeyToPath{{Key: kubernetesClaimFileName, Path: kubernetesClaimFileName, Mode: &secretMode}}}}},
-			{Name: "work", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-			{Name: "workspaces", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: kubernetesSessionVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: kubernetesSessionPVCName(envelope.SessionKey)}}},
 			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
@@ -372,6 +410,11 @@ func (e *KubernetesExecutor) RestoreAttempts(ctx context.Context) ([]restoredTas
 }
 
 func (e *KubernetesExecutor) WaitRestored(ctx context.Context, attempt restoredTaskAttempt) (AttemptResult, error) {
+	releaseSession, err := e.sessions.acquire(ctx, attempt.envelope.SessionKey)
+	if err != nil {
+		return AttemptResult{AttemptID: attempt.envelope.AttemptID, TaskID: attempt.envelope.Task.ID, Outcome: AttemptOutcomeInfrastructureFailed}, err
+	}
+	defer releaseSession()
 	return e.wait(ctx, attempt)
 }
 
@@ -421,6 +464,13 @@ func (e *KubernetesExecutor) wait(ctx context.Context, attempt restoredTaskAttem
 					return result, sleepErr
 				}
 				continue
+			}
+			if e.sessionLockRejected(ctx, attempt.envelope.AttemptID) {
+				result, err := e.failInfrastructure(ctx, result, kubernetesSessionTerminationMessage, "another attempt still holds the Kimi session writer lock", taskfailure.ReasonRuntimeOffline.String())
+				if result.Outcome == AttemptOutcomeInfrastructureFailed {
+					result.Outcome = AttemptOutcomeSessionLocked
+				}
+				return result, err
 			}
 			kind, message, reason := kubernetesJobFailure(job)
 			return e.failInfrastructure(ctx, result, kind, message, reason)

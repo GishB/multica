@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
+	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
 
@@ -222,6 +223,27 @@ func (d *Daemon) RunAttempt(ctx context.Context, envelope AttemptEnvelope) (Atte
 			}()
 		}
 	}
+	lockRoot := d.cfg.WorkspacesRoot
+	if envelope.Restore != nil && envelope.Restore.KimiCodeHome != "" {
+		lockRoot = filepath.Dir(envelope.Restore.KimiCodeHome)
+	}
+	lockPath := filepath.Join(lockRoot, ".multica-session-writer-"+attemptSessionHash(envelope.SessionKey)+".lock")
+	writerLock, locked, err := execenv.TryAcquireSessionWriterLock(lockPath)
+	if err != nil {
+		return result, attemptError(AttemptOutcomeInfrastructureFailed, fmt.Errorf("acquire Kimi session writer lock: %w", err))
+	}
+	if !locked {
+		result.Outcome = AttemptOutcomeSessionLocked
+		return result, attemptError(AttemptOutcomeSessionLocked, errors.New("Kimi session is being written by another attempt"))
+	}
+	defer writerLock.Release()
+
+	if envelope.Task.PriorSessionID != "" && !agent.KimiSessionExists(os.Getenv("KIMI_CODE_HOME"), envelope.Task.PriorSessionID) {
+		d.logger.Info("dropping prior Kimi session: rollout is not present in session storage",
+			"task", envelope.Task.ID, "session_id", envelope.Task.PriorSessionID)
+		envelope.Task.PriorSessionID = ""
+		envelope.Task.PriorSessionResumeUnavailable = true
+	}
 	if err := execenv.EnsureWorkspacesRootMarker(d.cfg.WorkspacesRoot); err != nil {
 		return result, attemptError(AttemptOutcomeInfrastructureFailed, fmt.Errorf("prepare workspaces root: %w", err))
 	}
@@ -234,7 +256,7 @@ func (d *Daemon) RunAttempt(ctx context.Context, envelope AttemptEnvelope) (Atte
 	d.workspaces[envelope.Task.WorkspaceID] = newWorkspaceState(envelope.Task.WorkspaceID, []string{envelope.RuntimeID}, "", envelope.Task.Repos, nil)
 	d.mu.Unlock()
 
-	result, err := d.executeClaimedTask(ctx, envelope.Task, 0)
+	result, err = d.executeClaimedTask(ctx, envelope.Task, 0)
 	result.AttemptID = envelope.AttemptID
 	if err != nil {
 		result.Outcome = AttemptOutcomeInfrastructureFailed
