@@ -714,8 +714,9 @@ type Daemon struct {
 	// deleted bare clone and an unrelated `not empty` cleanup failure.
 	bgSyncs sync.WaitGroup
 
-	runner             taskRunner    // executes agent tasks; set to d.runTask by New(), overridable in tests
-	cancelPollInterval time.Duration // how often handleTask polls for server-side cancellation; overridable in tests
+	runner             taskRunner          // executes agent tasks; set to d.runTask by New(), overridable in tests
+	executor           claimedTaskExecutor // dispatches claimed tasks locally or to a per-attempt runtime
+	cancelPollInterval time.Duration       // how often handleTask polls for server-side cancellation; overridable in tests
 	// taskSlotWait is the brief semaphore wait before the capacity backoff.
 	// New sets the production default; tests shorten it to reach that branch.
 	taskSlotWait time.Duration
@@ -813,6 +814,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 	d.agentsAvailable.Store(&initialAgents)
 	d.executionEnvironmentCommand = defaultExecutionEnvironmentCommand
 	d.runner = taskRunnerFunc(d.runTask)
+	d.executor = localTaskExecutor{daemon: d}
 	d.runUpdateFn = d.runUpdate
 	return d
 }
@@ -2066,6 +2068,9 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	d.cancelFunc = cancel
 	d.setLifecycleCtx(ctx)
 	d.rootCtx = ctx
+	if err := d.configureTaskExecutor(); err != nil {
+		return err
+	}
 
 	// Bind health port early to detect another running daemon.
 	if healthLn == nil {
@@ -5291,11 +5296,14 @@ func (d *Daemon) restartTargetBinary() (string, error) {
 func (d *Daemon) pollLoop(ctx context.Context, taskWakeups <-chan taskWakeup) error {
 	sem := newTaskSlotSemaphore(d.cfg.MaxConcurrentTasks)
 	var taskWG sync.WaitGroup // tracks in-flight handleTask goroutines
+	wakeup := make(chan struct{}, 1)
+	if err := d.restoreClaimedTasks(ctx, sem, wakeup, &taskWG); err != nil {
+		return err
+	}
 
 	runtimeSetCh, unsub := d.runtimeSet.Subscribe()
 	defer unsub()
 
-	wakeup := make(chan struct{}, 1)
 	nudge := func() {
 		signalPollerWakeup(wakeup)
 	}
@@ -5662,7 +5670,10 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 }
 
 func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
-	_, _ = d.executeClaimedTask(ctx, task, slot)
+	result, err := d.claimedTaskExecutor().Execute(ctx, task, slot)
+	if err != nil && ctx.Err() == nil {
+		d.logger.Error("claimed task execution failed", "task", task.ID, "attempt_id", result.AttemptID, "outcome", result.Outcome, "error", err)
+	}
 }
 
 func (d *Daemon) executeClaimedTask(ctx context.Context, task Task, slot int) (attemptResult AttemptResult, returnErr error) {

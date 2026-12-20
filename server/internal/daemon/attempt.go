@@ -87,6 +87,17 @@ func LoadAttemptEnvelope(path string) (AttemptEnvelope, error) {
 		return AttemptEnvelope{}, invalidAttemptClaim("claim exceeds %d bytes", MaxAttemptEnvelopeBytes)
 	}
 
+	envelope, err := ParseAttemptEnvelope(body)
+	if err != nil {
+		return AttemptEnvelope{}, err
+	}
+	return envelope, nil
+}
+
+func ParseAttemptEnvelope(body []byte) (AttemptEnvelope, error) {
+	if len(body) > MaxAttemptEnvelopeBytes {
+		return AttemptEnvelope{}, invalidAttemptClaim("claim exceeds %d bytes", MaxAttemptEnvelopeBytes)
+	}
 	var envelope AttemptEnvelope
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
