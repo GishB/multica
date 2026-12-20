@@ -187,9 +187,12 @@ type Overrides struct {
 	RuntimeName                    string
 	Profile                        string // profile name (empty = default)
 	HealthPort                     int    // health check port (0 = use default)
-	// AllowNoAgents is reserved for read-only local configuration probes. Daemon
-	// startup keeps the default false and still refuses to run with no agent CLI.
+	// AllowNoAgents is reserved for read-only local configuration probes and
+	// one-shot attempts that provide their own provider-specific diagnostic.
 	AllowNoAgents bool
+	// AgentProviders limits the startup availability set to these providers.
+	// Empty preserves the normal daemon's full built-in provider set.
+	AgentProviders []string
 	// DisableAutoUpdate, when true, forces the auto-update poller off. There
 	// is no symmetric "force on" override because the env/default already
 	// resolves to enabled; the flag exists so users can opt out from the CLI.
@@ -265,6 +268,15 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	// Discover installed agent CLIs. Extracted so the periodic workspace sync
 	// can re-run the same discovery on a live daemon (MUL-5439).
 	agents := probeAgentCLIs()
+	if len(overrides.AgentProviders) > 0 {
+		selected := make(map[string]AgentEntry, len(overrides.AgentProviders))
+		for _, provider := range overrides.AgentProviders {
+			if entry, ok := agents[provider]; ok {
+				selected[provider] = entry
+			}
+		}
+		agents = selected
+	}
 	if len(agents) == 0 && !overrides.AllowNoAgents {
 		return Config{}, fmt.Errorf("no agent CLI found: install claude, codebuddy, codearts, codex, copilot, opencode, deveco, openclaw, hermes, pi, omp, cursor-agent, kimi, reasonix, dsh, kiro-cli, agy, qodercli, qoderclicn, traecli, grok, qwen, qwenpaw, mcode, muse, dim, or zeroclaw and ensure it is on PATH")
 	}

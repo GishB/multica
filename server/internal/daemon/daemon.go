@@ -5662,6 +5662,11 @@ func (d *Daemon) watchTaskCancellation(ctx context.Context, taskID string, pollI
 }
 
 func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
+	_, _ = d.executeClaimedTask(ctx, task, slot)
+}
+
+func (d *Daemon) executeClaimedTask(ctx context.Context, task Task, slot int) (attemptResult AttemptResult, returnErr error) {
+	attemptResult = AttemptResult{TaskID: task.ID, Outcome: AttemptOutcomeInfrastructureFailed}
 	d.mu.Lock()
 	rt, tracked := d.runtimeIndex[task.RuntimeID]
 	d.mu.Unlock()
@@ -5675,15 +5680,18 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 	if !tracked {
 		d.logger.Warn("claimed task targets a runtime this daemon no longer hosts; failing it back for retry",
 			"task", task.ID, "runtime_id", task.RuntimeID)
-		if err := d.reportTerminalTask(ctx, terminalTaskReport{
+		attemptResult.Outcome = AttemptOutcomeAgentFailed
+		reportErr := d.reportTerminalTask(ctx, terminalTaskReport{
 			kind:          terminalTaskReportFail,
 			taskID:        task.ID,
 			errorMessage:  "runtime went offline before the run started",
 			failureReason: taskfailure.ReasonRuntimeOffline.String(),
-		}); err != nil {
-			d.logger.Error("fail task callback failed", "task", task.ID, "error", err)
+		})
+		if reportErr != nil {
+			d.logger.Error("fail task callback failed", "task", task.ID, "error", reportErr)
+			return attemptResult, fmt.Errorf("report offline runtime: %w", reportErr)
 		}
-		return
+		return attemptResult, nil
 	}
 	provider := rt.Provider
 
@@ -5732,7 +5740,8 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 	// without racing the daemon's os.MkdirAll.
 	localRelease, abort := d.acquireLocalDirectoryLockIfNeeded(ctx, task, taskLog)
 	if abort {
-		return
+		attemptResult.Outcome = AttemptOutcomeCancelled
+		return attemptResult, nil
 	}
 	if localRelease != nil {
 		defer localRelease()
@@ -5790,7 +5799,8 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		// The row belongs to another claim (or is terminal). A task-id-only
 		// failure callback from this stale delivery could kill its new owner.
 		taskLog.Info("discarding rejected start claim", "error", err)
-		return
+		attemptResult.Outcome = AttemptOutcomeCancelled
+		return attemptResult, nil
 	}
 
 	// Report usage before any early return — the agent accumulates tokens
@@ -5830,8 +5840,11 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		}
 		if ackErr := d.client.AckTaskCancelled(ctx, task.ID, ack); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
+			attemptResult.Outcome = AttemptOutcomeCancelled
+			return attemptResult, fmt.Errorf("acknowledge cancellation: %w", ackErr)
 		}
-		return
+		attemptResult.Outcome = AttemptOutcomeCancelled
+		return attemptResult, nil
 	default:
 	}
 
@@ -5844,7 +5857,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		// classifier so the failure_reason column reflects the actual
 		// shape of the failure (provider 5xx, network, process crash,
 		// …) rather than the coarse legacy "agent_error" bucket.
-		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
+		failErr := d.reportTerminalTask(ctx, terminalTaskReport{
 			kind:             terminalTaskReportFail,
 			taskID:           task.ID,
 			errorMessage:     err.Error(),
@@ -5853,10 +5866,13 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 			durableWorkDir:   result.DurableWorkDir,
 			failureReason:    taskRunFailureReason(err),
 			retiredSessionID: result.RetiredSessionID,
-		}); failErr != nil {
+		})
+		attemptResult.Outcome = AttemptOutcomeAgentFailed
+		if failErr != nil {
 			taskLog.Error("fail task callback failed", "error", failErr)
+			return attemptResult, fmt.Errorf("report task failure: %w", failErr)
 		}
-		return
+		return attemptResult, nil
 	}
 
 	_ = d.client.ReportProgress(ctx, task.ID, "Finishing task", 2, 2)
@@ -5880,11 +5896,21 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 		// them.
 		if ackErr := d.client.AckTaskCancelled(ctx, task.ID, TaskCancelAck{BranchName: result.BranchName, DurableWorkDir: result.DurableWorkDir, RetiredSessionID: result.RetiredSessionID}); ackErr != nil {
 			taskLog.Warn("cancel ack failed; server sweeper will finalize", "error", ackErr)
+			attemptResult.Outcome = AttemptOutcomeCancelled
+			return attemptResult, fmt.Errorf("acknowledge cancellation: %w", ackErr)
 		}
-		return
+		attemptResult.Outcome = AttemptOutcomeCancelled
+		return attemptResult, nil
 	}
 
-	d.reportTaskResult(ctx, task.ID, result, taskLog)
+	returnErr = d.reportTaskResult(ctx, task.ID, result, taskLog)
+	if result.Status == "completed" {
+		attemptResult.Outcome = AttemptOutcomeCompleted
+	} else if result.Status == "cancelled" {
+		attemptResult.Outcome = AttemptOutcomeCancelled
+	} else {
+		attemptResult.Outcome = AttemptOutcomeAgentFailed
+	}
 
 	// Write GC metadata after the task finishes so the periodic GC loop
 	// can look up the parent record (issue / chat session / autopilot run /
@@ -5914,6 +5940,7 @@ func (d *Daemon) handleTask(ctx context.Context, task Task, slot int) {
 			}
 		}
 	}
+	return attemptResult, returnErr
 }
 
 // worktreePreservedError marks a task error that must survive the cancel path:
@@ -6242,7 +6269,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 // the agent may have built a real session before getting stuck, and we want
 // the next chat turn to resume there rather than start over and "forget"
 // the conversation.
-func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result TaskResult, taskLog *slog.Logger) {
+func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result TaskResult, taskLog *slog.Logger) error {
 	switch result.Status {
 	case "completed":
 		taskLog.Info("task completed", "status", result.Status)
@@ -6258,13 +6285,14 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			retiredSessionID:      result.RetiredSessionID,
 		})
 		if err == nil {
-			return
+			return nil
 		}
 		// The original completion is already durable. Never overwrite it with a
 		// synthetic failure: a temporary auth/config skew can make a 4xx recover
 		// after restart just as a transport outage can make a 5xx recover, and the
 		// user's successful output must remain authoritative in both cases.
 		taskLog.Error("complete task callback not acknowledged; durable report remains queued", "error", err)
+		return err
 	default:
 		failureReason := result.FailureReason
 		if failureReason == "" {
@@ -6302,7 +6330,9 @@ func (d *Daemon) reportTaskResult(ctx context.Context, taskID string, result Tas
 			retiredSessionID:      result.RetiredSessionID,
 		}); err != nil {
 			taskLog.Error("report failed task failed", "error", err)
+			return err
 		}
+		return nil
 	}
 }
 
