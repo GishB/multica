@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   plan: "free" as string | undefined,
   purchased: 0,
   canAddSeats: false,
+  scaleBytes: undefined as number | undefined,
+  changePlan: undefined as boolean | undefined,
   trialBytes: 200_000_000_000,
   projection: true,
   canStartTrial: false,
@@ -27,7 +29,11 @@ const h = vi.hoisted(() => ({
 function summary() {
   return {
     storageUpgrade: h.projection ? {
-      seats: 2, proBytes: 20_000_000_000, businessBytes: 200_000_000_000, trialBytes: h.trialBytes,
+      seats: 2,
+      proBytes: 20_000_000_000,
+      businessBytes: 200_000_000_000,
+      ...(h.scaleBytes !== undefined ? { scaleBytes: h.scaleBytes } : {}),
+      trialBytes: h.trialBytes,
     } : null,
     entitlement: {
       workspaceId: "ws-1",
@@ -36,7 +42,12 @@ function summary() {
       limits: { storageBytes: { mode: "limited", limit: 50_000_000_000 } },
     },
     seatCapacity: h.purchased ? { purchased: h.purchased } : null,
-    availableActions: { checkout: h.plan === "free", changePlan: h.plan === "pro", purchaseSeats: h.canAddSeats, startTrial: h.canStartTrial },
+    availableActions: {
+      checkout: h.plan === "free",
+      changePlan: h.changePlan ?? h.plan === "pro",
+      purchaseSeats: h.canAddSeats,
+      startTrial: h.canStartTrial,
+    },
   };
 }
 
@@ -45,6 +56,8 @@ beforeEach(() => {
   h.trialBytes = 200_000_000_000;
   h.projection = true;
   h.canAddSeats = false;
+  h.scaleBytes = undefined;
+  h.changePlan = undefined;
   h.canStartTrial = false;
   h.startTrial.mockReset();
   h.usage = null;
@@ -129,6 +142,7 @@ describe("StorageLimitNotice", () => {
     ["free", "Upgrade to Pro", "/acme/settings?tab=billing&upgrade=pro"],
     ["pro", "Upgrade to Business", "/acme/settings?tab=billing&upgrade=business"],
     ["business", "Manage billing", "/acme/settings?tab=billing"],
+    ["scale", "Manage billing", "/acme/settings?tab=billing"],
   ])("offers a %s admin the next step for storage", (plan, label, href) => {
     h.plan = plan;
     renderWithI18n(<StorageLimitNotice refusal={refusal} onDismiss={() => {}} />);
@@ -138,7 +152,18 @@ describe("StorageLimitNotice", () => {
       screen.getByText("Attachment storage is full (1 GB / 1 GB). Existing attachments aren't affected."),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: label }));
-    expect(h.push).toHaveBeenCalledWith(plan === "business" ? href : expect.stringContaining(href + "&storage_upload="));
+    expect(h.push).toHaveBeenCalledWith(
+      plan === "business" || plan === "scale" ? href : expect.stringContaining(href + "&storage_upload="),
+    );
+  });
+
+  it("offers Upgrade to Scale from Business when Scale's 2 TB fits the upload", () => {
+    h.plan = "business";
+    h.changePlan = true;
+    h.scaleBytes = 2_000_000_000_000;
+    renderWithI18n(<StorageLimitNotice refusal={refusal} onDismiss={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Upgrade to Scale" }));
+    expect(h.push).toHaveBeenCalledWith(expect.stringContaining("upgrade=scale&storage_upload="));
   });
 
   it("compares two seats, including the new bytes, and only offers a plan that fits", () => {

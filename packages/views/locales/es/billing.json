@@ -7,7 +7,8 @@
       "free": "Gratis",
       "pro": "Pro",
       "business": "Business",
-      "unknown": "Plan desconocido"
+      "unknown": "Plan desconocido",
+      "scale": "Scale"
     },
     "status": {
       "inactive": "Inactiva",
@@ -101,7 +102,10 @@
       "title_with_seats": "Suscripción y puestos",
       "renews_on": "Renueva el {{date}}",
       "ends_on": "Finaliza el {{date}}",
-      "dashboard_history_meta": "Historial de analítica: {{days}} días"
+      "dashboard_history_meta": "Historial de analítica: {{days}} días",
+      "unlimited_members": "Miembros ilimitados, tarifa fija",
+      "scale_savings_title": "Ahorra con Scale",
+      "scale_savings_description": "Para {{members}}, Scale cuesta {{scalePrice}} fijos frente a {{currentPrice}} en {{plan}}, con miembros ilimitados."
     },
     "upgrade": {
       "title": "Actualizar",
@@ -131,8 +135,20 @@
         "business_app_calls": "1.500 llamadas a aplicaciones por miembro al mes",
         "business_storage": "100 GB de almacenamiento de adjuntos por miembro",
         "business_dashboard": "365 días de historial de analítica",
-        "business_secret_scanning": "Detección de secretos en comentarios"
-      }
+        "business_secret_scanning": "Detección de secretos en comentarios",
+        "scale_everything": "Todo lo incluido en Business",
+        "scale_members": "Miembros ilimitados, tarifa fija",
+        "scale_autopilots": "50,000 ejecuciones de autopilot / mes (compartidas)",
+        "scale_app_calls": "25,000 llamadas de apps / mes (compartidas)",
+        "scale_storage": "2 TB de almacenamiento de adjuntos (compartido)",
+        "scale_dashboard": "365 días de historial de analíticas"
+      },
+      "flat_price_month": "{{price}} / mes",
+      "flat_price_year_monthly": "{{price}} / mes, facturado anualmente",
+      "flat_price_year": "{{price}} / año",
+      "total_for_members": "{{members}} · {{price}} / mes en total",
+      "total_for_members_year": "{{members}} · {{price}} / año en total",
+      "flat_members_note": "Miembros ilimitados, tarifa fija"
     },
     "management": {
       "title": "Gestión de la suscripción",
@@ -266,14 +282,21 @@
       "unresolved": "No se ha podido confirmar el cambio de plan anterior. Contacta con soporte antes de cambiar de plan.",
       "check_failed": "No se ha podido comprobar el cambio de plan. Vuelve a intentarlo.",
       "addon_downgrade_notice": "Tras el cambio, el límite de este mes será de {{limit}} ejecuciones, incluidas las compradas. Este mes se han usado {{used}}.",
-      "addon_downgrade_notice_limit_only": "Tras el cambio, el límite de este mes será de {{limit}} ejecuciones, incluidas las compradas."
+      "addon_downgrade_notice_limit_only": "Tras el cambio, el límite de este mes será de {{limit}} ejecuciones, incluidas las compradas.",
+      "unlimited_members": "Miembros ilimitados",
+      "upgrade_scale_credit_description": "Entra en vigor de inmediato con miembros ilimitados y tarifa fija. La diferencia no utilizada se acredita en tu próxima factura.",
+      "scale_to_business_description": "Entra en vigor de inmediato. Todas las funciones de Business siguen activas y la facturación vuelve a ser por puesto según los miembros actuales y las invitaciones pendientes."
     },
     "confirm": {
       "title": "¿Continuar a Stripe Checkout?",
       "description": "Plan: {{plan}}. Intervalo de facturación: {{interval}}. Puestos: {{count}}. Stripe volverá a contar los puestos y mostrará el importe final antes del pago.",
       "description_members": "Plan: {{plan}}. Intervalo de facturación: {{interval}}. Miembros humanos actuales: {{count}}. Stripe volverá a contar los puestos y mostrará el importe final antes del pago.",
       "pending": "Las invitaciones pendientes también ocupan un puesto de pago ({{pending}} ahora).",
-      "held_invite": "Incluye un puesto de pago más para la invitación a {{email}}. Cuando se complete el pago, envíala desde Facturación."
+      "held_invite": "Incluye un puesto de pago más para la invitación a {{email}}. Cuando se complete el pago, envíala desde Facturación.",
+      "description_scale": "Plan: {{plan}}. Ciclo de facturación: {{interval}}. Tarifa fija para todo el espacio de trabajo con miembros ilimitados, sin cobro por puesto.",
+      "estimated_total": "Total estimado para {{members}}: {{price}}.",
+      "scale_cheaper_hint": "Para {{members}}, Scale resulta más económico ({{scalePrice}} fijos frente a {{planPrice}}).",
+      "held_invite_scale": "Una vez completado el pago, envía la invitación a {{email}} desde Facturación."
     },
     "held_invite": {
       "title": "El espacio de trabajo ya está en {{plan}}",
@@ -366,7 +389,12 @@
       "keep_free": "Seguir en Free",
       "upgrade": "Actualizar a Business",
       "member_title": "Este espacio de trabajo ahora está en Free",
-      "member_description": "Los ajustes existentes siguen funcionando. Si necesitas más, pregunta a un administrador del espacio de trabajo."
+      "member_description": "Los ajustes existentes siguen funcionando. Si necesitas más, pregunta a un administrador del espacio de trabajo.",
+      "upgrade_to": "Cambiar a {{plan}}",
+      "scale_recommended_title": "Recomendado para {{members}}: Scale · {{scalePrice}}",
+      "scale_recommended_body": "Conserva a todos los {{members}} con todas las funciones de Business por una tarifa fija, más económica que Business ({{businessPrice}}).",
+      "team_prices_summary": "Para {{members}}: Business {{businessPrice}} · Pro {{proPrice}}",
+      "team_prices_summary_with_scale": "Para {{members}}: Business {{businessPrice}} · Pro {{proPrice}} · Scale {{scalePrice}}"
     },
     "card": {
       "title": "Prueba de Business",
@@ -396,7 +424,7 @@
     }
   },
   "launch": {
-    "eyebrow": "Free · Pro · Business",
+    "eyebrow": "Free · Pro · Business · Scale",
     "headline": "Presentamos los planes de Multica",
     "subtitle": "Tu espacio de trabajo está en Free; los agentes y los runtimes siguen siendo ilimitados.",
     "trial_title_one": "Prueba Business gratis durante {{count}} día",
@@ -449,7 +477,8 @@
     "trial_started_body": "Vuelve a añadir el archivo para subirlo.",
     "trial_started_copy_body": "Vuelve a crear la subincidencia para copiar sus adjuntos.",
     "retry": "Subir de nuevo",
-    "dismiss": "Cerrar"
+    "dismiss": "Cerrar",
+    "flat_plan": "Miembros ilimitados"
   },
   "autopilot_addon": {
     "title": "Comprar más ejecuciones de automatización",

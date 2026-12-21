@@ -47,7 +47,7 @@ type UpgradeAction =
   | { kind: "manage" | "view_plans"; href: string }
   | { kind: "add_seats"; href: string; bytesPerSeat: number }
   | {
-      kind: "start_trial" | "upgrade_pro" | "upgrade_business";
+      kind: "start_trial" | "upgrade_pro" | "upgrade_business" | "upgrade_scale";
       href: string;
       upgradeHref: string;
       upload: StorageUpload;
@@ -72,22 +72,62 @@ function storageLimitAction(
       const plans = { kind: "view_plans", href: `${billing}&from=storage_limit` } as const;
       if (!allowed || !limits || bytes == null || refusal.usedBytes == null) return plans;
       const required = refusal.usedBytes + bytes;
-      const plan = !changePlan && required <= limits.proBytes ? "pro" : "business";
-      if (plan === "business" && required > limits.businessBytes) return plans;
+      let plan: "pro" | "business" | "scale";
+      if (!changePlan && required <= limits.proBytes) {
+        plan = "pro";
+      } else if (required <= limits.businessBytes) {
+        plan = "business";
+      } else if (limits.scaleBytes != null && required <= limits.scaleBytes) {
+        plan = "scale";
+      } else {
+        return plans;
+      }
 
       // Pending invitations count at checkout but not for a no-card trial.
       const trial = !changePlan && summary.availableActions.startTrial &&
         limits.trialBytes != null && required <= limits.trialBytes;
       const upgradeHref = `${billing}&upgrade=${plan}`;
       return {
-        kind: trial ? "start_trial" : plan === "pro" ? "upgrade_pro" : "upgrade_business",
+        kind: trial
+          ? "start_trial"
+          : plan === "pro"
+            ? "upgrade_pro"
+            : plan === "business"
+              ? "upgrade_business"
+              : "upgrade_scale",
         href: trial ? plans.href : upgradeHref,
         upgradeHref,
         upload: { workspaceId: summary.entitlement.workspaceId, plan, filename: refusal.filename, bytes, changePlan },
-        comparison: !changePlan && plan === "business" ? limits : null,
+        comparison: !changePlan && plan !== "pro" ? limits : null,
       };
     }
     case "business": {
+      const limits = summary.storageUpgrade;
+      const bytes = refusal.requestedBytes ?? refusal.file?.size;
+      const currentLimit = summary.entitlement.limits.storageBytes?.limit ?? 0;
+      if (
+        summary.availableActions.changePlan &&
+        limits?.scaleBytes != null &&
+        limits.scaleBytes > currentLimit &&
+        bytes != null &&
+        refusal.usedBytes != null &&
+        refusal.usedBytes + bytes <= limits.scaleBytes
+      ) {
+        const upgradeHref = `${billing}&upgrade=scale`;
+        return {
+          kind: "upgrade_scale",
+          href: upgradeHref,
+          upgradeHref,
+          upload: {
+            workspaceId: summary.entitlement.workspaceId,
+            plan: "scale",
+            filename: refusal.filename,
+            bytes,
+            changePlan: true,
+          },
+          comparison: null,
+        };
+      }
       // Trial workspaces also report Business; they have no purchased seats.
       const bytesPerSeat = purchasableBytesPerSeat(summary);
       if (bytesPerSeat !== null) {
@@ -95,6 +135,8 @@ function storageLimitAction(
       }
       return { kind: "manage", href: billing };
     }
+    case "scale":
+      return { kind: "manage", href: billing };
     default:
       return { kind: "view_plans", href: billing };
   }
@@ -162,6 +204,7 @@ function useStorageLimitCopy() {
               : t(($) => $.storage_limit.start_trial, { count: LAUNCH_TRIAL_DAYS }),
             upgrade_pro: upgradeProLabel,
             upgrade_business: t(($) => $.workspace.actions.upgrade_to, { plan: t(($) => $.workspace.plan.business) }),
+            upgrade_scale: t(($) => $.workspace.actions.upgrade_to, { plan: t(($) => $.workspace.plan.scale) }),
             add_seats: t(($) => $.workspace.actions.add_seats),
             manage: t(($) => $.workspace.actions.manage),
             view_plans: t(($) => $.paid_feature.view_plans),
@@ -479,7 +522,9 @@ export function useStorageLimitToast() {
 }
 
 function actionHref(action: UpgradeAction) {
-  return action.kind === "upgrade_pro" || action.kind === "upgrade_business"
+  return action.kind === "upgrade_pro" ||
+    action.kind === "upgrade_business" ||
+    action.kind === "upgrade_scale"
     ? storageUpgradeHref(action.href, action.upload)
     : action.href;
 }
