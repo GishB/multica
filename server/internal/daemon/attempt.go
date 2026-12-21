@@ -210,6 +210,7 @@ func RunAttempt(ctx context.Context, claimFile string, overrides Overrides, logg
 }
 
 func (d *Daemon) RunAttempt(ctx context.Context, envelope AttemptEnvelope) (AttemptResult, error) {
+	d.oneShotAttempt = true
 	result := AttemptResult{AttemptID: envelope.AttemptID, TaskID: envelope.Task.ID, Outcome: AttemptOutcomeInfrastructureFailed}
 	if err := validateAttemptEnvelope(envelope); err != nil {
 		result.Outcome = AttemptOutcomeInvalidClaim

@@ -390,6 +390,33 @@ func TestRunAttemptCancellationAcknowledgesOnce(t *testing.T) {
 	}
 }
 
+func TestRunAttemptExternalCancellationSkipsTerminalCallback(t *testing.T) {
+	d := newAttemptTestDaemon(t, "http://unused.invalid", io.Discard)
+	var reports atomic.Int32
+	d.terminalReportSend = func(context.Context, terminalTaskReport, []time.Duration) error {
+		reports.Add(1)
+		return nil
+	}
+	started := make(chan struct{})
+	d.runner = taskRunnerFunc(func(ctx context.Context, _ Task, _ string, _ int, _ *slog.Logger) (TaskResult, error) {
+		close(started)
+		<-ctx.Done()
+		return TaskResult{}, ctx.Err()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	result, err := d.RunAttempt(ctx, validAttemptEnvelope())
+	if !errors.Is(err, context.Canceled) || result.Outcome != AttemptOutcomeInfrastructureFailed {
+		t.Fatalf("result=%+v err=%v, want infrastructure cancellation", result, err)
+	}
+	if reports.Load() != 0 {
+		t.Fatalf("terminal callbacks = %d, want 0", reports.Load())
+	}
+}
+
 func TestRunAttemptInvalidClaimStopsBeforeNetworkAndRedactsSecrets(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))

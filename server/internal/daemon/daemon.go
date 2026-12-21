@@ -716,7 +716,8 @@ type Daemon struct {
 
 	runner             taskRunner          // executes agent tasks; set to d.runTask by New(), overridable in tests
 	executor           claimedTaskExecutor // dispatches claimed tasks locally or to a per-attempt runtime
-	cancelPollInterval time.Duration       // how often handleTask polls for server-side cancellation; overridable in tests
+	oneShotAttempt     bool
+	cancelPollInterval time.Duration // how often handleTask polls for server-side cancellation; overridable in tests
 	// taskSlotWait is the brief semaphore wait before the capacity backoff.
 	// New sets the production default; tests shorten it to reach that branch.
 	taskSlotWait time.Duration
@@ -5849,6 +5850,13 @@ func (d *Daemon) executeClaimedTask(ctx context.Context, task Task, slot int) (a
 		attemptResult.Outcome = AttemptOutcomeCancelled
 		return attemptResult, nil
 	default:
+	}
+
+	if d.oneShotAttempt && ctx.Err() != nil {
+		// Job deletion and active-deadline termination are infrastructure events.
+		// The controller classifies them; user cancellation is handled by the poll above.
+		attemptResult.Outcome = AttemptOutcomeInfrastructureFailed
+		return attemptResult, context.Cause(ctx)
 	}
 
 	if err != nil {
