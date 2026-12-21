@@ -72,6 +72,19 @@ func sanitizedKubernetesID(value string) (string, error) {
 	return value, nil
 }
 
+func (d *Daemon) recoverOrphansAfterStartup(ctx context.Context, runtimeIDs []string) {
+	// Live Kubernetes Jobs are restored by pollLoop; failing their tasks here
+	// would terminate those workers before reconcile. Local tasks need recovery.
+	if d.cfg.TaskExecutor == TaskExecutorKubernetes {
+		return
+	}
+	for _, rid := range runtimeIDs {
+		if err := d.client.RecoverOrphans(ctx, rid); err != nil {
+			d.logger.Warn("recover-orphans failed", "runtime_id", rid, "error", err)
+		}
+	}
+}
+
 func (d *Daemon) restoreClaimedTasks(ctx context.Context, sem chan int, wakeup chan struct{}, taskWG *sync.WaitGroup) error {
 	executor, ok := d.executor.(restoredTaskExecutor)
 	if !ok {

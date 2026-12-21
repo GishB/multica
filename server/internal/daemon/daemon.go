@@ -4324,15 +4324,7 @@ func (d *Daemon) syncWorkspacesFromAPI(ctx context.Context, reconcileProfiles bo
 			go d.syncWorkspaceRepos(id, resp.Repos)
 		}
 
-		// Tell the server about any tasks the previous daemon process was
-		// running on these runtimes. Without this, an issue can stay stuck
-		// at in_progress until the slow heartbeat sweeper or the in-flight
-		// task timeout (2.5h) kicks in.
-		for _, rid := range runtimeIDs {
-			if err := d.client.RecoverOrphans(ctx, rid); err != nil {
-				d.logger.Warn("recover-orphans failed", "runtime_id", rid, "error", err)
-			}
-		}
+		d.recoverOrphansAfterStartup(ctx, runtimeIDs)
 
 		d.logger.Info("watching workspace", "workspace_id", id, "name", name, "runtimes", len(runtimeIDs), "repos", len(resp.Repos))
 		registered++

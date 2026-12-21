@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +54,33 @@ func TestAttemptSessionKey(t *testing.T) {
 	ambiguous.ChatSessionID = "chat-1"
 	if _, err := attemptSessionKey(ambiguous); err == nil {
 		t.Fatal("accepted a task with both issue and chat identities")
+	}
+}
+
+func TestRecoverOrphansAfterStartupSkipsKubernetesWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		executor  string
+		wantCalls int
+	}{
+		{name: "local", executor: TaskExecutorLocal, wantCalls: 1},
+		{name: "kubernetes", executor: TaskExecutorKubernetes, wantCalls: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"orphaned":0,"retried":0}`))
+			}))
+			t.Cleanup(srv.Close)
+			d := New(Config{ServerBaseURL: srv.URL, TaskExecutor: tc.executor}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			d.client.SetToken("mul_test")
+			d.recoverOrphansAfterStartup(context.Background(), []string{"runtime-1"})
+			if calls != tc.wantCalls {
+				t.Fatalf("recover-orphans calls = %d, want %d", calls, tc.wantCalls)
+			}
+		})
 	}
 }
 
