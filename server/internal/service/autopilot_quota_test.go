@@ -561,7 +561,7 @@ func TestAutopilotQuotaInboxFailurePreservesQuotaRejection(t *testing.T) {
 func TestAutopilotQuotaNoticeSurvivesDeletedAutopilot(t *testing.T) {
 	fixture := newAutopilotQuotaFixture(t, entitlement.ActionEnforce, 1)
 	ctx := context.Background()
-	if _, err := fixture.pool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, fixture.autopilotID); err != nil {
+	if _, err := fixture.pool.Exec(ctx, testutil.DeleteAutopilotByID, fixture.autopilotID); err != nil {
 		t.Fatalf("delete autopilot before quota notice: %v", err)
 	}
 

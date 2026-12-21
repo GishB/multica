@@ -42,7 +42,7 @@ func answerQuestion(t *testing.T, commentID string, answers []map[string]any) *t
 // starts exactly the asking agent with the answer as its trigger comment.
 func TestAgentQuestionAnswerStartsTheAskingAgent(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	if len(question.Question) == 0 {
@@ -106,7 +106,7 @@ func TestAgentQuestionAnswerStartsTheAskingAgent(t *testing.T) {
 
 func TestAgentQuestionRequestsAreGuarded(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 
 	t.Run("a member cannot post a question", func(t *testing.T) {
 		req := newRequest(http.MethodPost, "/api/issues/"+f.issueID+"/comments", exportQuestionBody(f.triggerID))
@@ -160,7 +160,7 @@ func questionTaskCount(t *testing.T, issueID, agentID string) int {
 // question: the card stays open for someone who can.
 func TestAgentQuestionAnswerNeedsPermissionToStartTheAgent(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -194,7 +194,7 @@ func TestAgentQuestionAnswerNeedsPermissionToStartTheAgent(t *testing.T) {
 // asking agent. The answer that follows does, exactly once.
 func TestAgentQuestionDiscussionDoesNotStartTheAgent(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -217,7 +217,7 @@ func TestAgentQuestionDiscussionDoesNotStartTheAgent(t *testing.T) {
 // and takes a new answer.
 func TestAgentQuestionReopensWhenAnswerIsDeleted(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -261,7 +261,7 @@ func TestDiscussesOpenQuestionOnlyJudgesFreshReplies(t *testing.T) {
 // the follow-up must still come back, not be mistaken for discussion.
 func TestAgentQuestionFollowUpSurvivesAnswerDeletion(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -301,7 +301,7 @@ func TestAgentQuestionFollowUpSurvivesAnswerDeletion(t *testing.T) {
 // in the same commit as the delete, even when the request is already gone.
 func TestWithdrawQuestionAnswerReopensAtomically(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -339,7 +339,7 @@ func TestWithdrawQuestionAnswerReopensAtomically(t *testing.T) {
 // Only a member deleting a published answer brings the reminder back.
 func TestWithdrawQuestionAnswerLeavesAManuallyArchivedReminder(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere("issue_id = $1"), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 	dbfx.Exec(t, `
@@ -399,7 +399,7 @@ func TestSuppressOpenQuestionAskerLeavesExplicitMentionsAlone(t *testing.T) {
 // starts the agent, now and on replay.
 func TestAgentQuestionExplicitMentionStillStartsTheAgent(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -422,7 +422,7 @@ func TestAgentQuestionExplicitMentionStillStartsTheAgent(t *testing.T) {
 // answered, and the run keeps its trigger.
 func TestWithdrawQuestionAnswerKeepsAnAnswerARunTook(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -467,7 +467,7 @@ func questionAgent(t *testing.T, agentID string) db.Agent {
 // withdrawing the answer then would have the agent act on a second answer.
 func TestWithdrawQuestionAnswerKeepsAnAnswerAFinishedRunReceived(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`issue_id = $1`), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 
@@ -504,7 +504,7 @@ func dismissQuestion(t *testing.T, commentID string) *testutil.Response {
 // discussion with the agent that asked.
 func TestAgentQuestionDismissClosesWithoutStartingTheAgent(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere("issue_id = $1"), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 	dbfx.Exec(t, `
@@ -549,7 +549,7 @@ func TestAgentQuestionDismissClosesWithoutStartingTheAgent(t *testing.T) {
 // agent's record exists, archived included, and opens up once it is deleted.
 func TestAgentQuestionDismissNeedsPermissionWhileTheAgentExists(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere("issue_id = $1"), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 
 	t.Run("an agent cannot dismiss", func(t *testing.T) {
@@ -591,7 +591,7 @@ func TestAgentQuestionDismissNeedsPermissionWhileTheAgentExists(t *testing.T) {
 // notification step cannot bring it back for a closed question (MUL-11760).
 func TestAgentQuestionDismissAfterAnswerDeleteKeepsReminderArchived(t *testing.T) {
 	f := newSupplementFixture(t, "claude", "running", false)
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id = $1`, f.issueID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere("issue_id = $1"), f.issueID)
 	question := postAgentComment(t, f.issueID, f.agentID, f.taskID, exportQuestionBody(f.triggerID))
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, f.taskID)
 

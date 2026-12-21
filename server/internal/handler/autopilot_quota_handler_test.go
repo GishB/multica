@@ -41,7 +41,7 @@ func TestAutopilotQuotaManualAndWebhookEnforcement(t *testing.T) {
 
 	agentID := createWebhookTestAgent(t, "Quota Handler Agent")
 	autopilotID := createWebhookTestAutopilot(t, agentID, "active", "run_only")
-	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE autopilot_run_id IN (SELECT id FROM autopilot_run WHERE autopilot_id = $1)`, autopilotID)
+	dbfx.Cleanup(t, testutil.DeleteTasksWhere(`autopilot_run_id IN (SELECT id FROM autopilot_run WHERE autopilot_id = $1)`), autopilotID)
 	dbfx.Cleanup(t, `DELETE FROM autopilot_run WHERE autopilot_id = $1`, autopilotID)
 
 	memberReq := newRequest("POST", "/api/autopilots/"+autopilotID+"/trigger", nil)
@@ -153,7 +153,7 @@ func TestAutopilotQuotaRequestKeySharedAcrossMeteredAndUnmeteredRuns(t *testing.
 
 			agentID := createWebhookTestAgent(t, "Quota Key Agent "+string(action))
 			autopilotID := createWebhookTestAutopilot(t, agentID, "active", "run_only")
-			dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE autopilot_run_id IN (SELECT id FROM autopilot_run WHERE autopilot_id = $1)`, autopilotID)
+			dbfx.Cleanup(t, testutil.DeleteTasksWhere(`autopilot_run_id IN (SELECT id FROM autopilot_run WHERE autopilot_id = $1)`), autopilotID)
 			dbfx.Cleanup(t, `DELETE FROM autopilot_run WHERE autopilot_id = $1`, autopilotID)
 			taskID := callerTask(t, agentID, testUserID)
 
