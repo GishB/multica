@@ -175,6 +175,23 @@ func TestKubernetesExecutorClassifiesDeadline(t *testing.T) {
 	}
 }
 
+func TestKubernetesExecutorClassifiesDeadlineFailureTarget(t *testing.T) {
+	fixture := newKubernetesExecutorFixture()
+	fixture.client.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		job := action.(k8stesting.CreateAction).GetObject().(*batchv1.Job)
+		job.Status.Failed = 1
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded"}}
+		return false, nil, nil
+	})
+	result, err := fixture.executor.Execute(context.Background(), validAttemptEnvelope().Task, 0)
+	if err == nil || result.Outcome != AttemptOutcomeInfrastructureFailed {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if len(fixture.failures) != 1 || !strings.HasPrefix(fixture.failures[0], "timeout|deadline_exceeded:") {
+		t.Fatalf("failures = %v", fixture.failures)
+	}
+}
+
 func TestKubernetesExecutorClassifiesImagePullFailure(t *testing.T) {
 	fixture := newKubernetesExecutorFixture()
 	pod := &corev1.Pod{

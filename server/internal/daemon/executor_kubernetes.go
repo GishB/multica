@@ -567,7 +567,7 @@ func kubernetesJobFailure(job *batchv1.Job) (kind, message, reason string) {
 		return "terminal_callback_missing", "Kubernetes worker exited without a terminal task callback", taskfailure.ReasonRuntimeOffline.String()
 	}
 	for _, condition := range job.Status.Conditions {
-		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
+		if (condition.Type == batchv1.JobFailed || condition.Type == batchv1.JobFailureTarget) && condition.Status == corev1.ConditionTrue {
 			if condition.Reason == "DeadlineExceeded" {
 				return "deadline_exceeded", "Kubernetes attempt exceeded its active deadline", taskfailure.ReasonTimeout.String()
 			}
