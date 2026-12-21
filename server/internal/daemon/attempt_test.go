@@ -185,9 +185,32 @@ func TestLoadConfigLimitsAttemptAgentProviders(t *testing.T) {
 	}
 }
 
+func TestAttemptDaemonAuthToken(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{name: "owner", value: "  mul_owner\n", want: "mul_owner"},
+		{name: "cloud node", value: "mcn_cloud", want: "mcn_cloud"},
+		{name: "missing", value: " ", wantErr: true},
+		{name: "task token", value: "mat_task", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(attemptDaemonAuthTokenEnv, tc.value)
+			got, err := attemptDaemonAuthToken()
+			if (err != nil) != tc.wantErr || got != tc.want {
+				t.Fatalf("attemptDaemonAuthToken() = %q, %v; want %q, wantErr=%t", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
 func newAttemptTestDaemon(t *testing.T, serverURL string, logWriter io.Writer) *Daemon {
 	t.Helper()
 	t.Setenv(cli.TaskConfigRootEnv, filepath.Join(t.TempDir(), "multica-config"))
+	t.Setenv(attemptDaemonAuthTokenEnv, "mul_daemon_test")
 	d := New(Config{
 		ServerBaseURL:  serverURL,
 		WorkspacesRoot: t.TempDir(),
@@ -206,8 +229,8 @@ func TestRunAttemptCompletesOneClaimWithoutDaemonAPIs(t *testing.T) {
 		completeBody map[string]any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer mat_task_secret" {
-			t.Errorf("Authorization = %q, want task-scoped credential", got)
+		if got := r.Header.Get("Authorization"); got != "Bearer mul_daemon_test" {
+			t.Errorf("Authorization = %q, want daemon owner credential", got)
 		}
 		mu.Lock()
 		paths = append(paths, r.URL.Path)

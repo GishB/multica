@@ -33,6 +33,8 @@ const (
 	AttemptOutcomeInvalidClaim         AttemptOutcome = "invalid_claim"
 )
 
+const attemptDaemonAuthTokenEnv = "MULTICA_DAEMON_AUTH_TOKEN"
+
 type AttemptRestore struct {
 	WorkDir      string `json:"work_dir,omitempty"`
 	KimiCodeHome string `json:"kimi_code_home,omitempty"`
@@ -173,6 +175,17 @@ func validateAttemptEnvelope(envelope AttemptEnvelope) error {
 	return nil
 }
 
+func attemptDaemonAuthToken() (string, error) {
+	token := strings.TrimSpace(os.Getenv(attemptDaemonAuthTokenEnv))
+	if token == "" {
+		return "", fmt.Errorf("%s is required for one-shot daemon API authentication", attemptDaemonAuthTokenEnv)
+	}
+	if !strings.HasPrefix(token, "mul_") && !strings.HasPrefix(token, "mcn_") {
+		return "", fmt.Errorf("%s must contain an owner or cloud-node PAT", attemptDaemonAuthTokenEnv)
+	}
+	return token, nil
+}
+
 func RunAttempt(ctx context.Context, claimFile string, overrides Overrides, logger *slog.Logger) (AttemptResult, error) {
 	envelope, err := LoadAttemptEnvelope(claimFile)
 	if err != nil {
@@ -247,9 +260,9 @@ func (d *Daemon) RunAttempt(ctx context.Context, envelope AttemptEnvelope) (Atte
 	if err := execenv.EnsureWorkspacesRootMarker(d.cfg.WorkspacesRoot); err != nil {
 		return result, attemptError(AttemptOutcomeInfrastructureFailed, fmt.Errorf("prepare workspaces root: %w", err))
 	}
-	token, err := taskScopedAuthToken(envelope.Task)
+	token, err := attemptDaemonAuthToken()
 	if err != nil {
-		return result, attemptError(AttemptOutcomeInvalidClaim, err)
+		return result, attemptError(AttemptOutcomeInfrastructureFailed, err)
 	}
 	d.client.SetToken(token)
 
