@@ -247,9 +247,11 @@ func (d *Daemon) RunAttempt(ctx context.Context, envelope AttemptEnvelope) (Atte
 	if err := execenv.EnsureWorkspacesRootMarker(d.cfg.WorkspacesRoot); err != nil {
 		return result, attemptError(AttemptOutcomeInfrastructureFailed, fmt.Errorf("prepare workspaces root: %w", err))
 	}
-	if err := d.resolveAuth(); err != nil {
-		return result, attemptError(AttemptOutcomeInfrastructureFailed, err)
+	token, err := taskScopedAuthToken(envelope.Task)
+	if err != nil {
+		return result, attemptError(AttemptOutcomeInvalidClaim, err)
 	}
+	d.client.SetToken(token)
 
 	d.mu.Lock()
 	d.runtimeIndex[envelope.RuntimeID] = Runtime{ID: envelope.RuntimeID, Provider: "kimi"}

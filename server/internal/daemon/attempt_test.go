@@ -188,9 +188,6 @@ func TestLoadConfigLimitsAttemptAgentProviders(t *testing.T) {
 func newAttemptTestDaemon(t *testing.T, serverURL string, logWriter io.Writer) *Daemon {
 	t.Helper()
 	t.Setenv(cli.TaskConfigRootEnv, filepath.Join(t.TempDir(), "multica-config"))
-	if err := cli.SaveCLIConfig(cli.CLIConfig{Token: "mul_daemon_test"}); err != nil {
-		t.Fatalf("save daemon auth: %v", err)
-	}
 	d := New(Config{
 		ServerBaseURL:  serverURL,
 		WorkspacesRoot: t.TempDir(),
@@ -209,6 +206,9 @@ func TestRunAttemptCompletesOneClaimWithoutDaemonAPIs(t *testing.T) {
 		completeBody map[string]any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer mat_task_secret" {
+			t.Errorf("Authorization = %q, want task-scoped credential", got)
+		}
 		mu.Lock()
 		paths = append(paths, r.URL.Path)
 		mu.Unlock()
