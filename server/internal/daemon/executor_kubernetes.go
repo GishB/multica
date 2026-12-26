@@ -34,6 +34,7 @@ const (
 	kubernetesAttemptPartOf             = "multica-sandbox"
 	kubernetesClaimFileName             = "claim.json"
 	kubernetesSessionKeyAnnotation      = "multica.ai/session-key"
+	kubernetesSessionLastUsedAnnotation = "multica.ai/session-last-used-at"
 	kubernetesSessionVolumeName         = "session"
 	kubernetesSessionRoot               = "/work"
 	kubernetesWorkspacesRoot            = "/work/workspaces"
@@ -57,6 +58,9 @@ type KubernetesExecutorConfig struct {
 	MemoryLimit         string
 	StorageClassName    string
 	SessionStorageSize  string
+	SessionTTL          time.Duration
+	SessionGCInterval   time.Duration
+	SessionMaxCount     int
 }
 
 func defaultKubernetesExecutorConfig() KubernetesExecutorConfig {
@@ -72,6 +76,9 @@ func defaultKubernetesExecutorConfig() KubernetesExecutorConfig {
 		MemoryLimit:        "2Gi",
 		StorageClassName:   "nvme-network-retain",
 		SessionStorageSize: "10Gi",
+		SessionTTL:         24 * time.Hour,
+		SessionGCInterval:  10 * time.Minute,
+		SessionMaxCount:    3,
 	}
 }
 
@@ -101,7 +108,16 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	if cfg.DeletionTimeout, err = durationFromEnv("MULTICA_DAEMON_KUBERNETES_DELETION_TIMEOUT", cfg.DeletionTimeout); err != nil {
 		return KubernetesExecutorConfig{}, err
 	}
-	if cfg.Namespace == "" || cfg.ActiveDeadline <= 0 || cfg.TTLAfterFinished < 0 || cfg.PollInterval <= 0 || cfg.DeletionTimeout <= 0 {
+	if cfg.SessionTTL, err = durationFromEnv("MULTICA_DAEMON_KUBERNETES_SESSION_TTL", cfg.SessionTTL); err != nil {
+		return KubernetesExecutorConfig{}, err
+	}
+	if cfg.SessionGCInterval, err = durationFromEnv("MULTICA_DAEMON_KUBERNETES_SESSION_GC_INTERVAL", cfg.SessionGCInterval); err != nil {
+		return KubernetesExecutorConfig{}, err
+	}
+	if cfg.SessionMaxCount, err = intFromEnv("MULTICA_DAEMON_KUBERNETES_SESSION_MAX_COUNT", cfg.SessionMaxCount); err != nil {
+		return KubernetesExecutorConfig{}, err
+	}
+	if cfg.Namespace == "" || cfg.ActiveDeadline <= 0 || cfg.TTLAfterFinished < 0 || cfg.PollInterval <= 0 || cfg.DeletionTimeout <= 0 || cfg.SessionTTL < 0 || cfg.SessionGCInterval <= 0 {
 		return KubernetesExecutorConfig{}, errors.New("invalid Kubernetes executor namespace or duration configuration")
 	}
 	for name, value := range map[string]string{
@@ -120,6 +136,9 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	if cfg.StorageClassName == "" {
 		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor storage class is required")
 	}
+	if cfg.SessionMaxCount < 0 {
+		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor session max count must be non-negative")
+	}
 	return cfg, nil
 }
 
@@ -129,6 +148,7 @@ type KubernetesExecutor struct {
 	daemon *Daemon
 	logger *slog.Logger
 	newID  func() string
+	now    func() time.Time
 	status func(context.Context, string) (string, error)
 	fail   func(context.Context, string, string, string) error
 	ack    func(context.Context, string) error
@@ -137,7 +157,7 @@ type KubernetesExecutor struct {
 }
 
 func newKubernetesExecutor(d *Daemon, client kubernetes.Interface, cfg KubernetesExecutorConfig) *KubernetesExecutor {
-	e := &KubernetesExecutor{client: client, cfg: cfg, daemon: d, logger: d.logger, newID: uuid.NewString}
+	e := &KubernetesExecutor{client: client, cfg: cfg, daemon: d, logger: d.logger, newID: uuid.NewString, now: time.Now}
 	e.status = d.client.GetTaskStatus
 	e.fail = func(ctx context.Context, taskID, message, reason string) error {
 		return d.reportTerminalTask(ctx, terminalTaskReport{

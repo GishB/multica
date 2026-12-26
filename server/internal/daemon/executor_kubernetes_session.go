@@ -6,12 +6,14 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/util/retry"
 )
 
 func kubernetesSessionPVCName(sessionKey string) string {
@@ -28,7 +30,10 @@ func (e *KubernetesExecutor) buildSessionPVC(sessionKey string) *corev1.Persiste
 				kubernetesAttemptPartOfLabel: kubernetesAttemptPartOf,
 				kubernetesSessionHashLabel:   attemptSessionHash(sessionKey),
 			},
-			Annotations: map[string]string{kubernetesSessionKeyAnnotation: sessionKey},
+			Annotations: map[string]string{
+				kubernetesSessionKeyAnnotation:      sessionKey,
+				kubernetesSessionLastUsedAnnotation: e.now().UTC().Format(time.RFC3339Nano),
+			},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
@@ -49,15 +54,24 @@ func (e *KubernetesExecutor) ensureSessionPVC(ctx context.Context, sessionKey st
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	existing, getErr := e.client.CoreV1().PersistentVolumeClaims(e.cfg.Namespace).Get(ctx, desired.Name, metav1.GetOptions{})
-	if getErr != nil {
-		return getErr
-	}
-	if existing.Labels[kubernetesSessionHashLabel] != desired.Labels[kubernetesSessionHashLabel] ||
-		existing.Annotations[kubernetesSessionKeyAnnotation] != sessionKey {
-		return fmt.Errorf("session PVC %s has different ownership metadata", desired.Name)
-	}
-	return nil
+	lastUsed := desired.Annotations[kubernetesSessionLastUsedAnnotation]
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		existing, getErr := e.client.CoreV1().PersistentVolumeClaims(e.cfg.Namespace).Get(ctx, desired.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return getErr
+		}
+		if existing.Labels[kubernetesSessionHashLabel] != desired.Labels[kubernetesSessionHashLabel] ||
+			existing.Annotations[kubernetesSessionKeyAnnotation] != sessionKey {
+			return fmt.Errorf("session PVC %s has different ownership metadata", desired.Name)
+		}
+		if existing.Annotations[kubernetesSessionLastUsedAnnotation] == lastUsed {
+			return nil
+		}
+		existing.Annotations = copyStringMap(existing.Annotations)
+		existing.Annotations[kubernetesSessionLastUsedAnnotation] = lastUsed
+		_, updateErr := e.client.CoreV1().PersistentVolumeClaims(e.cfg.Namespace).Update(ctx, existing, metav1.UpdateOptions{})
+		return updateErr
+	})
 }
 
 func (e *KubernetesExecutor) waitForSessionJobs(ctx context.Context, sessionKey string) error {
