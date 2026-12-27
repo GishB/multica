@@ -4660,6 +4660,45 @@ func (h *Handler) MarkTaskWaitingLocalDirectory(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
 }
 
+type TaskDeferRequest struct {
+	RuntimeID    string `json:"runtime_id"`
+	DispatchedAt string `json:"dispatched_at"`
+	Reason       string `json:"reason"`
+	DelayMS      int64  `json:"delay_ms"`
+}
+
+func (h *Handler) DeferTask(w http.ResponseWriter, r *http.Request) {
+	taskID := chi.URLParam(r, "taskId")
+	claimed, workspaceID, ok := h.requireDaemonTaskAccessWithWorkspace(w, r, taskID)
+	if !ok {
+		return
+	}
+	var req TaskDeferRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.RuntimeID == "" || req.DispatchedAt == "" || req.DelayMS <= 0 || req.DelayMS > 60000 {
+		writeError(w, http.StatusBadRequest, "invalid defer request")
+		return
+	}
+	if uuidToString(claimed.RuntimeID) != req.RuntimeID || !claimed.DispatchedAt.Valid || claimed.DispatchedAt.Time.UTC().Format(time.RFC3339) != req.DispatchedAt {
+		writeError(w, http.StatusConflict, "stale task claim")
+		return
+	}
+	task, err := h.TaskService.DeferTask(r.Context(), claimed, req.Reason, time.Duration(req.DelayMS)*time.Millisecond)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusConflict, "stale task claim")
+		return
+	}
+	if err != nil {
+		slog.Warn("defer claimed task failed", "task_id", taskID, "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to defer task")
+		return
+	}
+	writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
+}
+
 // ReportTaskProgress broadcasts a progress update.
 type TaskProgressRequest struct {
 	Summary string `json:"summary"`

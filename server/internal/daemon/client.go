@@ -437,6 +437,18 @@ func (c *Client) ExtendTaskPrepareLease(ctx context.Context, runtimeID, taskID s
 	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/runtimes/%s/tasks/%s/prepare-lease", runtimeID, taskID), map[string]any{}, nil)
 }
 
+func (c *Client) DeferTask(ctx context.Context, task Task, reason string, delay time.Duration) error {
+	if task.RuntimeID == "" || task.DispatchedAt == "" {
+		return fmt.Errorf("defer task: claim is missing runtime_id or dispatched_at")
+	}
+	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/defer", task.ID), map[string]any{
+		"runtime_id":    task.RuntimeID,
+		"dispatched_at": task.DispatchedAt,
+		"reason":        reason,
+		"delay_ms":      delay.Milliseconds(),
+	}, nil)
+}
+
 type TaskSupplement struct {
 	CommentID  string `json:"comment_id"`
 	AuthorName string `json:"author_name"`

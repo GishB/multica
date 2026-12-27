@@ -31,6 +31,8 @@ const (
 	kubernetesRuntimeIDLabel            = "multica.ai/runtime-id"
 	kubernetesSessionHashLabel          = "multica.ai/session-key-hash"
 	kubernetesControllerIDLabel         = "multica.ai/controller-id"
+	kubernetesStorageModeLabel          = "multica.ai/storage-mode"
+	kubernetesSessionKindLabel          = "multica.ai/session-kind"
 	kubernetesAttemptPartOf             = "multica-sandbox"
 	kubernetesClaimFileName             = "claim.json"
 	kubernetesSessionKeyAnnotation      = "multica.ai/session-key"
@@ -43,42 +45,50 @@ const (
 )
 
 type KubernetesExecutorConfig struct {
-	Namespace           string
-	Image               string
-	ServiceAccountName  string
-	EnvSecretName       string
-	ImagePullSecretName string
-	ActiveDeadline      time.Duration
-	TTLAfterFinished    time.Duration
-	PollInterval        time.Duration
-	DeletionTimeout     time.Duration
-	CPURequest          string
-	CPULimit            string
-	MemoryRequest       string
-	MemoryLimit         string
-	StorageClassName    string
-	SessionStorageSize  string
-	SessionTTL          time.Duration
-	SessionGCInterval   time.Duration
-	SessionMaxCount     int
+	Namespace                   string
+	Image                       string
+	ServiceAccountName          string
+	EnvSecretName               string
+	ImagePullSecretName         string
+	ActiveDeadline              time.Duration
+	TTLAfterFinished            time.Duration
+	PollInterval                time.Duration
+	DeletionTimeout             time.Duration
+	CPURequest                  string
+	CPULimit                    string
+	MemoryRequest               string
+	MemoryLimit                 string
+	StorageClassName            string
+	SessionStorageSize          string
+	SessionTTL                  time.Duration
+	SessionGCInterval           time.Duration
+	SessionMaxCount             int
+	ChatStorageMode             string
+	EphemeralStorageRequest     string
+	EphemeralStorageLimit       string
+	MaxConcurrentEphemeralChats int
 }
 
 func defaultKubernetesExecutorConfig() KubernetesExecutorConfig {
 	return KubernetesExecutorConfig{
-		Namespace:          "multica-sandbox",
-		ActiveDeadline:     2 * time.Hour,
-		TTLAfterFinished:   time.Hour,
-		PollInterval:       2 * time.Second,
-		DeletionTimeout:    2 * time.Minute,
-		CPURequest:         "500m",
-		CPULimit:           "1",
-		MemoryRequest:      "1Gi",
-		MemoryLimit:        "2Gi",
-		StorageClassName:   "nvme-network-retain",
-		SessionStorageSize: "10Gi",
-		SessionTTL:         24 * time.Hour,
-		SessionGCInterval:  10 * time.Minute,
-		SessionMaxCount:    3,
+		Namespace:                   "multica-sandbox",
+		ActiveDeadline:              2 * time.Hour,
+		TTLAfterFinished:            time.Hour,
+		PollInterval:                2 * time.Second,
+		DeletionTimeout:             2 * time.Minute,
+		CPURequest:                  "500m",
+		CPULimit:                    "1",
+		MemoryRequest:               "1Gi",
+		MemoryLimit:                 "2Gi",
+		StorageClassName:            "nvme-network-retain",
+		SessionStorageSize:          "10Gi",
+		SessionTTL:                  24 * time.Hour,
+		SessionGCInterval:           10 * time.Minute,
+		SessionMaxCount:             3,
+		ChatStorageMode:             KubernetesStoragePersistent,
+		EphemeralStorageRequest:     "1Gi",
+		EphemeralStorageLimit:       "5Gi",
+		MaxConcurrentEphemeralChats: 0,
 	}
 }
 
@@ -95,6 +105,9 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	cfg.MemoryLimit = envOrDefault("MULTICA_DAEMON_KUBERNETES_MEMORY_LIMIT", cfg.MemoryLimit)
 	cfg.StorageClassName = envOrDefault("MULTICA_DAEMON_KUBERNETES_STORAGE_CLASS", cfg.StorageClassName)
 	cfg.SessionStorageSize = envOrDefault("MULTICA_DAEMON_KUBERNETES_SESSION_STORAGE_SIZE", cfg.SessionStorageSize)
+	cfg.ChatStorageMode = envOrDefault("MULTICA_DAEMON_KUBERNETES_CHAT_STORAGE", cfg.ChatStorageMode)
+	cfg.EphemeralStorageRequest = envOrDefault("MULTICA_DAEMON_KUBERNETES_EPHEMERAL_STORAGE_REQUEST", cfg.EphemeralStorageRequest)
+	cfg.EphemeralStorageLimit = envOrDefault("MULTICA_DAEMON_KUBERNETES_EPHEMERAL_STORAGE_LIMIT", cfg.EphemeralStorageLimit)
 	var err error
 	if cfg.ActiveDeadline, err = durationFromEnv("MULTICA_DAEMON_KUBERNETES_ACTIVE_DEADLINE", cfg.ActiveDeadline); err != nil {
 		return KubernetesExecutorConfig{}, err
@@ -117,21 +130,37 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 	if cfg.SessionMaxCount, err = intFromEnv("MULTICA_DAEMON_KUBERNETES_SESSION_MAX_COUNT", cfg.SessionMaxCount); err != nil {
 		return KubernetesExecutorConfig{}, err
 	}
+	if cfg.MaxConcurrentEphemeralChats, err = intFromEnv("MULTICA_DAEMON_KUBERNETES_MAX_CONCURRENT_EPHEMERAL_CHATS", cfg.MaxConcurrentEphemeralChats); err != nil {
+		return KubernetesExecutorConfig{}, err
+	}
 	if cfg.Namespace == "" || cfg.ActiveDeadline <= 0 || cfg.TTLAfterFinished < 0 || cfg.PollInterval <= 0 || cfg.DeletionTimeout <= 0 || cfg.SessionTTL < 0 || cfg.SessionGCInterval <= 0 {
 		return KubernetesExecutorConfig{}, errors.New("invalid Kubernetes executor namespace or duration configuration")
 	}
 	for name, value := range map[string]string{
 		"CPU request": cfg.CPURequest, "CPU limit": cfg.CPULimit,
 		"memory request": cfg.MemoryRequest, "memory limit": cfg.MemoryLimit,
-		"session storage size": cfg.SessionStorageSize,
+		"session storage size":      cfg.SessionStorageSize,
+		"ephemeral storage request": cfg.EphemeralStorageRequest,
+		"ephemeral storage limit":   cfg.EphemeralStorageLimit,
 	} {
 		quantity, err := resource.ParseQuantity(value)
 		if err != nil {
 			return KubernetesExecutorConfig{}, fmt.Errorf("Kubernetes executor %s: %w", name, err)
 		}
-		if name == "session storage size" && quantity.Sign() <= 0 {
-			return KubernetesExecutorConfig{}, errors.New("Kubernetes executor session storage size must be positive")
+		if (name == "session storage size" || strings.HasPrefix(name, "ephemeral storage ")) && quantity.Sign() <= 0 {
+			return KubernetesExecutorConfig{}, fmt.Errorf("Kubernetes executor %s must be positive", name)
 		}
+	}
+	if cfg.ChatStorageMode != KubernetesStoragePersistent && cfg.ChatStorageMode != KubernetesStorageEphemeral {
+		return KubernetesExecutorConfig{}, fmt.Errorf("unsupported Kubernetes executor chat storage mode %q", cfg.ChatStorageMode)
+	}
+	ephemeralRequest, _ := resource.ParseQuantity(cfg.EphemeralStorageRequest)
+	ephemeralLimit, _ := resource.ParseQuantity(cfg.EphemeralStorageLimit)
+	if ephemeralRequest.Cmp(ephemeralLimit) > 0 {
+		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor ephemeral storage request exceeds limit")
+	}
+	if cfg.MaxConcurrentEphemeralChats < 0 {
+		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor max concurrent ephemeral chats must be non-negative")
 	}
 	if cfg.StorageClassName == "" {
 		return KubernetesExecutorConfig{}, errors.New("Kubernetes executor storage class is required")
@@ -143,15 +172,16 @@ func loadKubernetesExecutorConfig() (KubernetesExecutorConfig, error) {
 }
 
 type KubernetesExecutor struct {
-	client kubernetes.Interface
-	cfg    KubernetesExecutorConfig
-	daemon *Daemon
-	logger *slog.Logger
-	newID  func() string
-	now    func() time.Time
-	status func(context.Context, string) (string, error)
-	fail   func(context.Context, string, string, string) error
-	ack    func(context.Context, string) error
+	client    kubernetes.Interface
+	cfg       KubernetesExecutorConfig
+	daemon    *Daemon
+	logger    *slog.Logger
+	newID     func() string
+	now       func() time.Time
+	status    func(context.Context, string) (string, error)
+	fail      func(context.Context, string, string, string) error
+	ack       func(context.Context, string) error
+	deferTask func(context.Context, Task, string, time.Duration) error
 
 	sessions kubernetesSessionLocks
 }
@@ -170,6 +200,7 @@ func newKubernetesExecutor(d *Daemon, client kubernetes.Interface, cfg Kubernete
 	e.ack = func(ctx context.Context, taskID string) error {
 		return d.client.AckTaskCancelled(ctx, taskID, TaskCancelAck{})
 	}
+	e.deferTask = d.client.DeferTask
 	return e
 }
 
@@ -232,21 +263,22 @@ func (e *KubernetesExecutor) Execute(ctx context.Context, task Task, _ int) (Att
 	if err != nil {
 		return e.failInfrastructure(ctx, result, "invalid_claim", "claim validation failed", taskfailure.ReasonInvalidTaskIdentity.String())
 	}
-	if err := e.ensureSessionPVC(ctx, sessionKey); err != nil {
-		return e.failInfrastructure(ctx, result, "pvc_create_failed", sanitizedKubernetesError("ensure session PVC", err), taskfailure.ReasonRuntimeOffline.String())
+	if e.storageModeForTask(task) == KubernetesStoragePersistent {
+		if err := e.ensureSessionPVC(ctx, sessionKey); err != nil {
+			return e.failInfrastructure(ctx, result, "pvc_create_failed", sanitizedKubernetesError("ensure session PVC", err), taskfailure.ReasonRuntimeOffline.String())
+		}
 	}
 	secret, job, err := e.buildAttempt(envelope, body)
 	if err != nil {
 		return e.failInfrastructure(ctx, result, "job_create_failed", redact.Text(err.Error()), taskfailure.ReasonRuntimeOffline.String())
 	}
-	createdSecret, err := e.client.CoreV1().Secrets(e.cfg.Namespace).Create(ctx, secret, metav1.CreateOptions{})
+	createdSecret, createdJob, deferred, err := e.createAttemptWithCapacity(ctx, envelope, secret, job)
 	if err != nil {
-		return e.failInfrastructure(ctx, result, "secret_create_failed", sanitizedKubernetesError("create attempt Secret", err), taskfailure.ReasonRuntimeOffline.String())
+		return e.failInfrastructure(ctx, result, "job_create_failed", sanitizedKubernetesError("create admitted attempt", err), taskfailure.ReasonRuntimeOffline.String())
 	}
-	createdJob, err := e.client.BatchV1().Jobs(e.cfg.Namespace).Create(ctx, job, metav1.CreateOptions{})
-	if err != nil {
-		_ = e.client.CoreV1().Secrets(e.cfg.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
-		return e.failInfrastructure(ctx, result, "job_create_failed", sanitizedKubernetesError("create attempt Job", err), taskfailure.ReasonRuntimeOffline.String())
+	if deferred {
+		result.Outcome = AttemptOutcomeDeferred
+		return result, nil
 	}
 	if err := e.ensureSecretOwner(ctx, createdSecret.Name, createdJob); err != nil {
 		_ = e.deleteJobAndWait(ctx, createdJob.Name, envelope.AttemptID)
@@ -319,6 +351,10 @@ func (e *KubernetesExecutor) buildAttempt(envelope AttemptEnvelope, body []byte)
 			{Name: "tmp", MountPath: "/tmp"},
 		},
 	}
+	if e.storageModeForTask(envelope.Task) == KubernetesStorageEphemeral {
+		container.Resources.Requests[corev1.ResourceEphemeralStorage] = resource.MustParse(e.cfg.EphemeralStorageRequest)
+		container.Resources.Limits[corev1.ResourceEphemeralStorage] = resource.MustParse(e.cfg.EphemeralStorageLimit)
+	}
 	if e.cfg.EnvSecretName != "" {
 		container.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: e.cfg.EnvSecretName}}}}
 	}
@@ -336,7 +372,7 @@ func (e *KubernetesExecutor) buildAttempt(envelope AttemptEnvelope, body []byte)
 		Containers: []corev1.Container{container},
 		Volumes: []corev1.Volume{
 			{Name: "claim", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name, DefaultMode: &secretMode, Items: []corev1.KeyToPath{{Key: kubernetesClaimFileName, Path: kubernetesClaimFileName, Mode: &secretMode}}}}},
-			{Name: kubernetesSessionVolumeName, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: kubernetesSessionPVCName(envelope.SessionKey)}}},
+			e.sessionVolume(envelope),
 			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
@@ -374,6 +410,8 @@ func (e *KubernetesExecutor) attemptLabels(envelope AttemptEnvelope) (map[string
 		kubernetesRuntimeIDLabel:     envelope.RuntimeID,
 		kubernetesSessionHashLabel:   attemptSessionHash(envelope.SessionKey),
 		kubernetesControllerIDLabel:  e.daemon.cfg.DaemonID,
+		kubernetesStorageModeLabel:   e.storageModeForTask(envelope.Task),
+		kubernetesSessionKindLabel:   kubernetesSessionKind(envelope.Task),
 	}, nil
 }
 

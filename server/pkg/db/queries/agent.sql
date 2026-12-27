@@ -996,6 +996,21 @@ SET status = 'waiting_local_directory',
 WHERE id = $1 AND status = 'dispatched'
 RETURNING *;
 
+-- name: DeferAgentTask :one
+UPDATE agent_task_queue
+SET status = 'deferred',
+    fire_at = now() + make_interval(secs => @defer_seconds::double precision),
+    wait_reason = @wait_reason,
+    dispatched_at = NULL,
+    prepare_lease_expires_at = NULL,
+    delivered_comment_ids = '{}'
+WHERE id = @task_id
+  AND runtime_id = @runtime_id
+  AND status = 'dispatched'
+  AND started_at IS NULL
+  AND dispatched_at = @dispatched_at
+RETURNING *;
+
 -- name: CompleteAgentTask :one
 -- session_rollout_missing (MUL-5305): when true the daemon withheld this task's
 -- Codex session because its rollout was never written to the store. Forcing

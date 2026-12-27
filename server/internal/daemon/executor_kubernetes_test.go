@@ -30,6 +30,7 @@ type kubernetesExecutorFixture struct {
 	status   string
 	failures []string
 	acks     int
+	defers   []string
 }
 
 func newKubernetesExecutorFixture() *kubernetesExecutorFixture {
@@ -61,6 +62,12 @@ func newKubernetesExecutorFixture() *kubernetesExecutorFixture {
 		fixture.mu.Lock()
 		defer fixture.mu.Unlock()
 		fixture.acks++
+		return nil
+	}
+	executor.deferTask = func(_ context.Context, task Task, reason string, _ time.Duration) error {
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		fixture.defers = append(fixture.defers, task.ID+"|"+reason)
 		return nil
 	}
 	return fixture

@@ -4461,6 +4461,39 @@ func (s *TaskService) ExtendTaskPrepareLease(ctx context.Context, taskID, runtim
 	return &task, nil
 }
 
+func (s *TaskService) DeferTask(ctx context.Context, claimed db.AgentTaskQueue, reason string, delay time.Duration) (*db.AgentTaskQueue, error) {
+	reason = sanitizeWaitReason(reason)
+	var task db.AgentTaskQueue
+	err := s.runInTx(ctx, func(qtx *db.Queries) error {
+		deferred, err := qtx.DeferAgentTask(ctx, db.DeferAgentTaskParams{
+			TaskID:       claimed.ID,
+			RuntimeID:    claimed.RuntimeID,
+			DispatchedAt: claimed.DispatchedAt,
+			WaitReason:   pgtype.Text{String: reason, Valid: reason != ""},
+			DeferSeconds: delay.Seconds(),
+		})
+		if err != nil {
+			return err
+		}
+		if err := qtx.DeleteTaskTokensByTask(ctx, claimed.ID); err != nil {
+			return err
+		}
+		task = deferred
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("defer claimed task: %w", err)
+	}
+	s.forgetTaskReclaim(task)
+	s.ReconcileAgentStatus(ctx, task.AgentID)
+	extra := map[string]any{}
+	if reason != "" {
+		extra["wait_reason"] = reason
+	}
+	s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, task, extra)
+	return &task, nil
+}
+
 // MarkTaskWaitingLocalDirectory parks a dispatched task in the
 // waiting_local_directory state while the daemon waits for another in-flight
 // task to release the project_resource path lock. reason carries a short

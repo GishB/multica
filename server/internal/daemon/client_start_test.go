@@ -85,6 +85,29 @@ func TestStartTaskRetries(t *testing.T) {
 	}
 }
 
+func TestDeferTaskSendsExactClaimGeneration(t *testing.T) {
+	client := NewClient("https://daemon.test")
+	client.client.Transport = startTaskTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/daemon/tasks/task-1/defer" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["runtime_id"] != "runtime-1" || body["dispatched_at"] != "2026-09-17T09:00:00.123456Z" || body["reason"] != "ephemeral chat capacity (3/3)" || body["delay_ms"] != float64(2000) {
+			t.Fatalf("defer body = %+v", body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+	})
+	if err := client.DeferTask(context.Background(), startTestClaim(), "ephemeral chat capacity (3/3)", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DeferTask(context.Background(), Task{ID: "task-1"}, "capacity", time.Second); err == nil {
+		t.Fatal("claim without generation was accepted")
+	}
+}
+
 func TestStartTaskCancellationStopsRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

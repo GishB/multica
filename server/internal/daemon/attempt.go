@@ -30,6 +30,7 @@ const (
 	AttemptOutcomeCancelled            AttemptOutcome = "cancelled"
 	AttemptOutcomeInfrastructureFailed AttemptOutcome = "infrastructure_failed"
 	AttemptOutcomeSessionLocked        AttemptOutcome = "session_locked"
+	AttemptOutcomeDeferred             AttemptOutcome = "deferred"
 	AttemptOutcomeInvalidClaim         AttemptOutcome = "invalid_claim"
 )
 
