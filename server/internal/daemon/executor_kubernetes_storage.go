@@ -27,6 +27,9 @@ func (e *KubernetesExecutor) storageModeForTask(task Task) string {
 	if task.ChatSessionID != "" {
 		return e.cfg.ChatStorageMode
 	}
+	if task.AutopilotRunID != "" {
+		return KubernetesStorageEphemeral
+	}
 	return KubernetesStoragePersistent
 }
 

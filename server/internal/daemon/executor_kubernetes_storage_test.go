@@ -182,29 +182,38 @@ func TestKubernetesEphemeralChatCapacitySerializesControllers(t *testing.T) {
 	}
 }
 
-func TestKubernetesAutopilotUsesPersistentSession(t *testing.T) {
+func TestKubernetesAutopilotUsesEphemeralSession(t *testing.T) {
 	fixture := newKubernetesExecutorFixture()
 	fixture.setStatus("completed")
 	task := validAttemptEnvelope().Task
 	task.IssueID = ""
 	task.AutopilotRunID = "run-1"
+	envelope := validAttemptEnvelope()
+	envelope.Task = task
+	body, err := MarshalAttemptEnvelope(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, job, err := fixture.executor.buildAttempt(envelope, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	if job.Labels[kubernetesSessionKindLabel] != "autopilot" || job.Labels[kubernetesStorageModeLabel] != KubernetesStorageEphemeral ||
+		pod.Volumes[1].EmptyDir == nil || pod.Volumes[1].EmptyDir.SizeLimit.String() != "5Gi" ||
+		pod.Containers[0].Resources.Requests.StorageEphemeral().String() != "1Gi" || pod.Containers[0].Resources.Limits.StorageEphemeral().String() != "5Gi" {
+		t.Fatalf("autopilot storage = labels %+v, volume %+v, resources %+v", job.Labels, pod.Volumes[1], pod.Containers[0].Resources)
+	}
 	result, err := fixture.executor.Execute(context.Background(), task, 0)
 	if err != nil || result.Outcome != AttemptOutcomeCompleted {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	sessionKey := "workspace-1/agent-1/autopilot:run-1"
-	pvc, err := fixture.client.CoreV1().PersistentVolumeClaims(fixture.executor.cfg.Namespace).Get(context.Background(), kubernetesSessionPVCName(sessionKey), metav1.GetOptions{})
+	pvcs, err := fixture.client.CoreV1().PersistentVolumeClaims(fixture.executor.cfg.Namespace).List(context.Background(), metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pvc.Annotations[kubernetesSessionKeyAnnotation] != sessionKey || pvc.Spec.Resources.Requests.Storage().String() != "10Gi" {
-		t.Fatalf("autopilot PVC = %+v", pvc)
-	}
-	if got := kubernetesSessionKind(task); got != "autopilot" {
-		t.Fatalf("session kind = %q, want autopilot", got)
-	}
-	if got := fixture.executor.storageModeForTask(task); got != KubernetesStoragePersistent {
-		t.Fatalf("storage mode = %q, want persistent", got)
+	if len(pvcs.Items) != 0 {
+		t.Fatalf("autopilot created %d PVCs", len(pvcs.Items))
 	}
 }
 
