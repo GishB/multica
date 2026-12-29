@@ -4682,7 +4682,7 @@ func (h *Handler) DeferTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid defer request")
 		return
 	}
-	if uuidToString(claimed.RuntimeID) != req.RuntimeID || !claimed.DispatchedAt.Valid || claimed.DispatchedAt.Time.UTC().Format(time.RFC3339) != req.DispatchedAt {
+	if !taskDeferGenerationMatches(claimed, req) {
 		writeError(w, http.StatusConflict, "stale task claim")
 		return
 	}
@@ -4697,6 +4697,11 @@ func (h *Handler) DeferTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, taskToResponse(*task, workspaceID))
+}
+
+func taskDeferGenerationMatches(claimed db.AgentTaskQueue, req TaskDeferRequest) bool {
+	return uuidToString(claimed.RuntimeID) == req.RuntimeID && claimed.DispatchedAt.Valid &&
+		claimed.DispatchedAt.Time.UTC().Format(time.RFC3339Nano) == req.DispatchedAt
 }
 
 // ReportTaskProgress broadcasts a progress update.
