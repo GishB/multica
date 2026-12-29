@@ -50,6 +50,13 @@ func TestAttemptSessionKey(t *testing.T) {
 	if err != nil || chatKey != "workspace-1/agent-1/chat:chat-1" {
 		t.Fatalf("chat key = %q, err=%v", chatKey, err)
 	}
+	autopilot := base
+	autopilot.IssueID = ""
+	autopilot.AutopilotRunID = "run-1"
+	autopilotKey, err := attemptSessionKey(autopilot)
+	if err != nil || autopilotKey != "workspace-1/agent-1/autopilot:run-1" {
+		t.Fatalf("autopilot key = %q, err=%v", autopilotKey, err)
+	}
 	ambiguous := base
 	ambiguous.ChatSessionID = "chat-1"
 	if _, err := attemptSessionKey(ambiguous); err == nil {

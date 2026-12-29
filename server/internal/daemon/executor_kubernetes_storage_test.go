@@ -182,6 +182,32 @@ func TestKubernetesEphemeralChatCapacitySerializesControllers(t *testing.T) {
 	}
 }
 
+func TestKubernetesAutopilotUsesPersistentSession(t *testing.T) {
+	fixture := newKubernetesExecutorFixture()
+	fixture.setStatus("completed")
+	task := validAttemptEnvelope().Task
+	task.IssueID = ""
+	task.AutopilotRunID = "run-1"
+	result, err := fixture.executor.Execute(context.Background(), task, 0)
+	if err != nil || result.Outcome != AttemptOutcomeCompleted {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	sessionKey := "workspace-1/agent-1/autopilot:run-1"
+	pvc, err := fixture.client.CoreV1().PersistentVolumeClaims(fixture.executor.cfg.Namespace).Get(context.Background(), kubernetesSessionPVCName(sessionKey), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pvc.Annotations[kubernetesSessionKeyAnnotation] != sessionKey || pvc.Spec.Resources.Requests.Storage().String() != "10Gi" {
+		t.Fatalf("autopilot PVC = %+v", pvc)
+	}
+	if got := kubernetesSessionKind(task); got != "autopilot" {
+		t.Fatalf("session kind = %q, want autopilot", got)
+	}
+	if got := fixture.executor.storageModeForTask(task); got != KubernetesStoragePersistent {
+		t.Fatalf("storage mode = %q, want persistent", got)
+	}
+}
+
 func TestKubernetesExecutorStorageConfig(t *testing.T) {
 	t.Setenv("MULTICA_DAEMON_KUBERNETES_CHAT_STORAGE", KubernetesStorageEphemeral)
 	t.Setenv("MULTICA_DAEMON_KUBERNETES_EPHEMERAL_STORAGE_REQUEST", "512Mi")

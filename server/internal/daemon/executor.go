@@ -48,8 +48,10 @@ func attemptSessionKey(task Task) (string, error) {
 		return base + "issue:" + task.IssueID, nil
 	case task.ChatSessionID != "" && task.IssueID == "":
 		return base + "chat:" + task.ChatSessionID, nil
+	case task.AutopilotRunID != "" && task.IssueID == "" && task.ChatSessionID == "":
+		return base + "autopilot:" + task.AutopilotRunID, nil
 	default:
-		return "", fmt.Errorf("task must identify exactly one issue or chat session")
+		return "", fmt.Errorf("task must identify exactly one issue, chat session, or autopilot run")
 	}
 }
 

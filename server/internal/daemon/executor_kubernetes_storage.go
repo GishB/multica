@@ -37,6 +37,9 @@ func kubernetesSessionKind(task Task) string {
 	if task.IssueID != "" {
 		return "issue"
 	}
+	if task.AutopilotRunID != "" {
+		return "autopilot"
+	}
 	return "task"
 }
 
